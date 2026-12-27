@@ -49,6 +49,11 @@ type DNSOperationDelete struct {
 //
 // The TXT record is used to identify records managed by this controller.
 // Deletion only occurs when a matching TXT record exists for the current tunnel.
+//
+// An existing record is only updated when it differs from what the update
+// would write, so a reconcile with nothing to change makes no API call.
+// renderComment returns the comment set on a record name, empty when no
+// comment template is configured; it may be nil.
 func syncDNSRecord(
 	logger logr.Logger,
 	exposures []exposure.Exposure,
@@ -56,7 +61,12 @@ func syncDNSRecord(
 	existedTXTRecords []cloudflare.DNSRecord,
 	tunnelId string,
 	tunnelName string,
+	renderComment func(hostname string) string,
 ) ([]DNSOperationCreate, []DNSOperationUpdate, []DNSOperationDelete, error) {
+	if renderComment == nil {
+		renderComment = func(string) string { return "" }
+	}
+
 	effectiveExposures := exposure.Active(exposures)
 
 	var toCreate []DNSOperationCreate
@@ -111,11 +121,13 @@ func syncDNSRecord(
 					"existing-content", oldCNAME.Content,
 				)
 			}
-			toUpdate = append(toUpdate, DNSOperationUpdate{
-				OldRecord: oldCNAME,
-				Type:      "CNAME",
-				Content:   tunnelDomain(tunnelId),
-			})
+			if !hasTXTRecord || !dnsRecordUpToDate(oldCNAME, "CNAME", tunnelDomain(tunnelId), renderComment(item.Hostname)) {
+				toUpdate = append(toUpdate, DNSOperationUpdate{
+					OldRecord: oldCNAME,
+					Type:      "CNAME",
+					Content:   tunnelDomain(tunnelId),
+				})
+			}
 		} else {
 			toCreate = append(toCreate, DNSOperationCreate{
 				Hostname: item.Hostname,
@@ -127,11 +139,13 @@ func syncDNSRecord(
 		// Handle TXT record
 		containsTXT, oldTXT := dnsRecordsContainsHostname(existedTXTRecords, txtRecordName)
 		if containsTXT {
-			toUpdate = append(toUpdate, DNSOperationUpdate{
-				OldRecord: oldTXT,
-				Type:      "TXT",
-				Content:   expectedTXTContent,
-			})
+			if !dnsRecordUpToDate(oldTXT, "TXT", expectedTXTContent, renderComment(txtRecordName)) {
+				toUpdate = append(toUpdate, DNSOperationUpdate{
+					OldRecord: oldTXT,
+					Type:      "TXT",
+					Content:   expectedTXTContent,
+				})
+			}
 		} else {
 			toCreate = append(toCreate, DNSOperationCreate{
 				Hostname: txtRecordName,
@@ -212,6 +226,19 @@ func migrateLegacyDNSRecords(
 	}
 
 	return toDelete, nil
+}
+
+// dnsRecordUpToDate reports whether an existing record already holds what an
+// update would write: type, content, proxied status (CNAME only) and
+// automatic TTL (1). The comment is only compared when one is set, as updates
+// leave it untouched otherwise.
+func dnsRecordUpToDate(record cloudflare.DNSRecord, recordType string, content string, comment string) bool {
+	recordProxied := record.Proxied != nil && *record.Proxied
+	return record.Type == recordType &&
+		record.Content == content &&
+		recordProxied == (recordType == "CNAME") &&
+		record.TTL == 1 &&
+		(comment == "" || record.Comment == comment)
 }
 
 func dnsRecordsContainsHostname(records []cloudflare.DNSRecord, hostname string) (bool, cloudflare.DNSRecord) {

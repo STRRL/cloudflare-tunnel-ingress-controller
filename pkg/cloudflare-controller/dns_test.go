@@ -20,6 +20,7 @@ func Test_syncDNSRecord(t *testing.T) {
 		existedTXTRecords   []cloudflare.DNSRecord
 		tunnelId            string
 		tunnelName          string
+		renderComment       func(hostname string) string
 	}
 	var tests = []struct {
 		name       string
@@ -256,7 +257,7 @@ func Test_syncDNSRecord(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name: "always update existing record with TXT",
+			name: "skip records that are already up to date",
 			args: args{
 				logger: logr.Discard(),
 				exposures: []exposure.Exposure{
@@ -272,6 +273,8 @@ func Test_syncDNSRecord(t *testing.T) {
 						Name:    "test.example.com",
 						Type:    "CNAME",
 						Content: WhateverTunnelDomain,
+						Proxied: cloudflare.BoolPtr(true),
+						TTL:     1,
 					},
 				},
 				existedTXTRecords: []cloudflare.DNSRecord{
@@ -279,6 +282,96 @@ func Test_syncDNSRecord(t *testing.T) {
 						Name:    "_ctic_managed.test.example.com",
 						Type:    "TXT",
 						Content: `{"controller":"strrl.dev/cloudflare-tunnel-ingress-controller","tunnel":"tunnel-in-test"}`,
+						Proxied: cloudflare.BoolPtr(false),
+						TTL:     1,
+					},
+				},
+				tunnelId:   WhateverTunnelId,
+				tunnelName: "tunnel-in-test",
+			},
+			wantCreate: nil,
+			wantUpdate: nil,
+			wantDelete: nil,
+			wantErr:    false,
+		},
+		{
+			name: "update CNAME pointing elsewhere",
+			args: args{
+				logger: logr.Discard(),
+				exposures: []exposure.Exposure{
+					{
+						Hostname:      "test.example.com",
+						ServiceTarget: "http://10.0.0.1:233",
+						PathPrefix:    "/",
+						IsDeleted:     false,
+					},
+				},
+				existedCNAMERecords: []cloudflare.DNSRecord{
+					{
+						Name:    "test.example.com",
+						Type:    "CNAME",
+						Content: "other-tunnel.cfargotunnel.com",
+						Proxied: cloudflare.BoolPtr(true),
+						TTL:     1,
+					},
+				},
+				existedTXTRecords: []cloudflare.DNSRecord{
+					{
+						Name:    "_ctic_managed.test.example.com",
+						Type:    "TXT",
+						Content: `{"controller":"strrl.dev/cloudflare-tunnel-ingress-controller","tunnel":"tunnel-in-test"}`,
+						Proxied: cloudflare.BoolPtr(false),
+						TTL:     1,
+					},
+				},
+				tunnelId:   WhateverTunnelId,
+				tunnelName: "tunnel-in-test",
+			},
+			wantCreate: nil,
+			wantUpdate: []DNSOperationUpdate{
+				{
+					OldRecord: cloudflare.DNSRecord{
+						Name:    "test.example.com",
+						Type:    "CNAME",
+						Content: "other-tunnel.cfargotunnel.com",
+						Proxied: cloudflare.BoolPtr(true),
+						TTL:     1,
+					},
+					Type:    "CNAME",
+					Content: WhateverTunnelDomain,
+				},
+			},
+			wantDelete: nil,
+			wantErr:    false,
+		},
+		{
+			name: "update CNAME that is not proxied",
+			args: args{
+				logger: logr.Discard(),
+				exposures: []exposure.Exposure{
+					{
+						Hostname:      "test.example.com",
+						ServiceTarget: "http://10.0.0.1:233",
+						PathPrefix:    "/",
+						IsDeleted:     false,
+					},
+				},
+				existedCNAMERecords: []cloudflare.DNSRecord{
+					{
+						Name:    "test.example.com",
+						Type:    "CNAME",
+						Content: WhateverTunnelDomain,
+						Proxied: cloudflare.BoolPtr(false),
+						TTL:     1,
+					},
+				},
+				existedTXTRecords: []cloudflare.DNSRecord{
+					{
+						Name:    "_ctic_managed.test.example.com",
+						Type:    "TXT",
+						Content: `{"controller":"strrl.dev/cloudflare-tunnel-ingress-controller","tunnel":"tunnel-in-test"}`,
+						Proxied: cloudflare.BoolPtr(false),
+						TTL:     1,
 					},
 				},
 				tunnelId:   WhateverTunnelId,
@@ -291,6 +384,151 @@ func Test_syncDNSRecord(t *testing.T) {
 						Name:    "test.example.com",
 						Type:    "CNAME",
 						Content: WhateverTunnelDomain,
+						Proxied: cloudflare.BoolPtr(false),
+						TTL:     1,
+					},
+					Type:    "CNAME",
+					Content: WhateverTunnelDomain,
+				},
+			},
+			wantDelete: nil,
+			wantErr:    false,
+		},
+		{
+			name: "update TXT with stale content",
+			args: args{
+				logger: logr.Discard(),
+				exposures: []exposure.Exposure{
+					{
+						Hostname:      "test.example.com",
+						ServiceTarget: "http://10.0.0.1:233",
+						PathPrefix:    "/",
+						IsDeleted:     false,
+					},
+				},
+				existedCNAMERecords: []cloudflare.DNSRecord{
+					{
+						Name:    "test.example.com",
+						Type:    "CNAME",
+						Content: WhateverTunnelDomain,
+						Proxied: cloudflare.BoolPtr(true),
+						TTL:     1,
+					},
+				},
+				existedTXTRecords: []cloudflare.DNSRecord{
+					{
+						Name:    "_ctic_managed.test.example.com",
+						Type:    "TXT",
+						Content: `{"controller":"strrl.dev/cloudflare-tunnel-ingress-controller","tunnel":"old-name"}`,
+						Proxied: cloudflare.BoolPtr(false),
+						TTL:     1,
+					},
+				},
+				tunnelId:   WhateverTunnelId,
+				tunnelName: "tunnel-in-test",
+			},
+			wantCreate: nil,
+			wantUpdate: []DNSOperationUpdate{
+				{
+					OldRecord: cloudflare.DNSRecord{
+						Name:    "_ctic_managed.test.example.com",
+						Type:    "TXT",
+						Content: `{"controller":"strrl.dev/cloudflare-tunnel-ingress-controller","tunnel":"old-name"}`,
+						Proxied: cloudflare.BoolPtr(false),
+						TTL:     1,
+					},
+					Type:    "TXT",
+					Content: `{"controller":"strrl.dev/cloudflare-tunnel-ingress-controller","tunnel":"tunnel-in-test"}`,
+				},
+			},
+			wantDelete: nil,
+			wantErr:    false,
+		},
+		{
+			name: "skip records whose comment matches the template",
+			args: args{
+				logger: logr.Discard(),
+				exposures: []exposure.Exposure{
+					{
+						Hostname:      "test.example.com",
+						ServiceTarget: "http://10.0.0.1:233",
+						PathPrefix:    "/",
+						IsDeleted:     false,
+					},
+				},
+				existedCNAMERecords: []cloudflare.DNSRecord{
+					{
+						Name:    "test.example.com",
+						Type:    "CNAME",
+						Content: WhateverTunnelDomain,
+						Proxied: cloudflare.BoolPtr(true),
+						TTL:     1,
+						Comment: "managed: test.example.com",
+					},
+				},
+				existedTXTRecords: []cloudflare.DNSRecord{
+					{
+						Name:    "_ctic_managed.test.example.com",
+						Type:    "TXT",
+						Content: `{"controller":"strrl.dev/cloudflare-tunnel-ingress-controller","tunnel":"tunnel-in-test"}`,
+						Proxied: cloudflare.BoolPtr(false),
+						TTL:     1,
+						Comment: "managed: _ctic_managed.test.example.com",
+					},
+				},
+				tunnelId:      WhateverTunnelId,
+				tunnelName:    "tunnel-in-test",
+				renderComment: func(hostname string) string { return "managed: " + hostname },
+			},
+			wantCreate: nil,
+			wantUpdate: nil,
+			wantDelete: nil,
+			wantErr:    false,
+		},
+		{
+			name: "update records whose comment differs from the template",
+			args: args{
+				logger: logr.Discard(),
+				exposures: []exposure.Exposure{
+					{
+						Hostname:      "test.example.com",
+						ServiceTarget: "http://10.0.0.1:233",
+						PathPrefix:    "/",
+						IsDeleted:     false,
+					},
+				},
+				existedCNAMERecords: []cloudflare.DNSRecord{
+					{
+						Name:    "test.example.com",
+						Type:    "CNAME",
+						Content: WhateverTunnelDomain,
+						Proxied: cloudflare.BoolPtr(true),
+						TTL:     1,
+					},
+				},
+				existedTXTRecords: []cloudflare.DNSRecord{
+					{
+						Name:    "_ctic_managed.test.example.com",
+						Type:    "TXT",
+						Content: `{"controller":"strrl.dev/cloudflare-tunnel-ingress-controller","tunnel":"tunnel-in-test"}`,
+						Proxied: cloudflare.BoolPtr(false),
+						TTL:     1,
+						Comment: "old comment",
+					},
+				},
+				tunnelId:      WhateverTunnelId,
+				tunnelName:    "tunnel-in-test",
+				renderComment: func(hostname string) string { return "managed: " + hostname },
+			},
+			wantCreate: nil,
+			wantUpdate: []DNSOperationUpdate{
+				{
+					OldRecord: cloudflare.DNSRecord{
+						Name:    "test.example.com",
+						Type:    "CNAME",
+						Content: WhateverTunnelDomain,
+						Proxied: cloudflare.BoolPtr(true),
+						TTL:     1,
 					},
 					Type:    "CNAME",
 					Content: WhateverTunnelDomain,
@@ -300,9 +538,60 @@ func Test_syncDNSRecord(t *testing.T) {
 						Name:    "_ctic_managed.test.example.com",
 						Type:    "TXT",
 						Content: `{"controller":"strrl.dev/cloudflare-tunnel-ingress-controller","tunnel":"tunnel-in-test"}`,
+						Proxied: cloudflare.BoolPtr(false),
+						TTL:     1,
+						Comment: "old comment",
 					},
 					Type:    "TXT",
 					Content: `{"controller":"strrl.dev/cloudflare-tunnel-ingress-controller","tunnel":"tunnel-in-test"}`,
+				},
+			},
+			wantDelete: nil,
+			wantErr:    false,
+		},
+		{
+			name: "take over up-to-date CNAME not managed by this controller",
+			args: args{
+				logger: logr.Discard(),
+				exposures: []exposure.Exposure{
+					{
+						Hostname:      "test.example.com",
+						ServiceTarget: "http://10.0.0.1:233",
+						PathPrefix:    "/",
+						IsDeleted:     false,
+					},
+				},
+				existedCNAMERecords: []cloudflare.DNSRecord{
+					{
+						Name:    "test.example.com",
+						Type:    "CNAME",
+						Content: WhateverTunnelDomain,
+						Proxied: cloudflare.BoolPtr(true),
+						TTL:     1,
+					},
+				},
+				existedTXTRecords: nil,
+				tunnelId:          WhateverTunnelId,
+				tunnelName:        "tunnel-in-test",
+			},
+			wantCreate: []DNSOperationCreate{
+				{
+					Hostname: "_ctic_managed.test.example.com",
+					Type:     "TXT",
+					Content:  `{"controller":"strrl.dev/cloudflare-tunnel-ingress-controller","tunnel":"tunnel-in-test"}`,
+				},
+			},
+			wantUpdate: []DNSOperationUpdate{
+				{
+					OldRecord: cloudflare.DNSRecord{
+						Name:    "test.example.com",
+						Type:    "CNAME",
+						Content: WhateverTunnelDomain,
+						Proxied: cloudflare.BoolPtr(true),
+						TTL:     1,
+					},
+					Type:    "CNAME",
+					Content: WhateverTunnelDomain,
 				},
 			},
 			wantDelete: nil,
@@ -496,6 +785,7 @@ func Test_syncDNSRecord(t *testing.T) {
 				tt.args.existedTXTRecords,
 				tt.args.tunnelId,
 				tt.args.tunnelName,
+				tt.args.renderComment,
 			)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("syncDNSRecord() error = %v, wantErr %v", err, tt.wantErr)
